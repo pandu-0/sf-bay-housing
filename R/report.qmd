@@ -1,0 +1,19 @@
+---
+title: "Difference in association between housing burden and traffic across the SF bay area counties while controlling for census tract population density"
+author: "Pandu Rupanagudi"
+date: December 05 2026
+date-format: long
+format: pdf
+number-sections: true
+bibliography: references.bib
+execute:
+  echo: false
+  warning: false
+---
+
+# Introduction
+
+The code for this project is available on GitHub[^1].
+
+[^1]: Link to the project repository: <>
+

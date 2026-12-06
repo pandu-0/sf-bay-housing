@@ -15,5 +15,5 @@ execute:
 
 The code for this project is available on GitHub[^1].
 
-[^1]: Link to the project repository: <>
+[^1]: Link to the project repository: <https://github.com/pandu-0/sf-bay-housing>
 

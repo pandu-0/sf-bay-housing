@@ -3,17 +3,517 @@ title: "Difference in association between housing burden and traffic across the 
 author: "Pandu Rupanagudi"
 date: December 05 2026
 date-format: long
+abstract: "Traffic and housing costs burden both disproportionately affect low income communities, but it is unclear whether their relationship is consistent across the San Francisco bay area. Using cesus tract data from CalEnviroScreen 5.0 and census land areas from U.S. Census Bureau, this paper investigates whether the association between housing burden and traffic differs across the 9 bay area counties, while controlling for population density. To do this, I fit a reduced linear regression model with a common traffic slope and a full model with traffic to county interaction effects, and compared them with an extra sum of squares F-test. The test provided evidence (F = 2.31, p-value = 0.018) that the association differs for at least one county, with a slightly negative traffic slope in Alameda and positive slopes in several other counties. These results suggest that there are differences in assocaition between traffic and housing burden across SF bay area counties, while controlling for population density. However, the findings are observational and the model assumptions are only approximately met.
+"
 format: pdf
 number-sections: true
 bibliography: references.bib
 execute:
-  echo: false
+  include: false
   warning: false
 ---
 
+```{r}
+# necessary packages
+library(openxlsx)
+library(dplyr)
+library(stringr)
+library(knitr)
+
+
+cal.environ <- read.xlsx("https://publish.data.ca.gov/dataset/72b28c84-ceac-4886-9f71-d422470d2223/resource/28dc1cef-ca09-4949-94bc-a52b9df96eec/download/calenviroscreen50results_f_070126.xlsx")
+
+bay.area.counties <- c(
+  "Alameda", "Contra Costa", "Marin", "Napa", "San Francisco",
+  "San Mateo", "Santa Clara", "Solano", "Sonoma"
+)
+
+cal.environ$California.County <- str_trim(cal.environ$California.County, side = "both")
+
+bay.tracts <- cal.environ %>% filter(California.County %in% bay.area.counties) %>% select(Census.Tract, Housing.Burden, Traffic, Total.Population, California.County)
+
+census.gazetteer <- read.delim("https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2026_Gazetteer/2026_gaz_tracts_06.txt", sep = "|")
+
+census.gazetteer <- census.gazetteer %>% select(GEOID, ALAND_SQMI) %>% rename(Census.Tract = GEOID)
+
+bay.tracts <- left_join(bay.tracts, census.gazetteer, by="Census.Tract")
+
+bay.tracts["Population.Density"] <- bay.tracts$Total.Population / bay.tracts$ALAND_SQMI
+
+# drop rows with na
+bay.tracts <- na.omit(bay.tracts)
+
+```
+
 # Introduction
+
+A national study of the U.S. near-roadway population found that greater traffic volume and density are associated with larger shares of non-white residents and lower median household incomes [@rowangould2013census]. This suggests that traffic exposure and economic hardship often fall on the same communities. After learning this information, I wanted to find out whether that relationship looks the same in every part of a region is less clear. The San Francisco Bay Area has nine counties with very different housing markets, land use, and road networks, so the association between traffic and housing related economic burden may not be uniform.
+
+This paper asks whether the association between housing burden and traffic differs across Bay Area counties, after controlling for census tract population density. I use census tract data from CalEnviroScreen 5.0 [@calenviroscreen2026], merged with census tract land areas to compute population density. I fit a reduced model with a common traffic slope for all counties and a full model that lets the slope vary by county. Moreover, I compare them with an extra sum of squares F-test. The test finds evidence that the traffic vs. housing burden association differs for at least one county. The county specific slopes show that Alameda's association is slightly negative while several other counties' are positive.
+
+The structure of this paper is as follows:
+
+-   @sec-data explains the datasets used and its relevant details\
+-   @sec-method details the statistical methods used\
+-   @sec-results describes the fitted models and its implications\
+-   @sec-discussion discusses the key findings and its implications in regards to the research question
 
 The code for this project is available on GitHub[^1].
 
 [^1]: Link to the project repository: <https://github.com/pandu-0/sf-bay-housing>
+
+# Data {#sec-data}
+
+## Datasets background
+
+For this project, I will be using the CalEnviroScreen 5.0 dataset from the California Open data portal [@calenviroscreen2026] and the California census tract dataset from the U.S. Census Bureau website [@us_census_bureau_2026_ca_tracts]. The California Office of Environmental Health Hazard Assessment (OEHHA) compiled and released the CalEnviroScreen 5.0 dataset in July 2026. CalEnviroScreen combines environmental, health, and socioeconomic information to characterize cumulative pollution burdens and population vulnerability across California communities. Each observational unit in the CalEnvironScreen 5.0 dataset is a census tract in California from the 2020 census boundaries.
+
+The CA census tract dataset was compiled by the U.S. Census Bureau. It contains geographic information for all census tracts in California. Each row in this dataset represents one census tract defined using the 2020 census boundaries. The CA census tract dataset provides tract identifiers and names, land and water areas, and latitude and longitude coordinates.
+
+For this study, I will only be using the census tracts that fall under a bay area county to fit the models. There are 1764 such census tracts.
+
+## Key Variables Summary
+
+The key variables that will used to answer the research question are **housing burden**, **traffic**, **California county**, and **population density**. All of these variables are calculated at the census tract level.
+
+**Housing burden** is a socioeconomic indicator measuring the percentage of households in a census tract that are both low income and severely burdened by housing costs, according to [@oehha2026_calenviroScreen5]. Moreover, a household is classified as low income when its income is below 80 percent of the relevant area median family income, and it is considered severely housing cost burdened when it spends more than 50 percent of its income on housing. The measure accounts for both renters and homeowners and includes housing related costs such as utilities. A large percent of housing burden for a census tract indicates the people living there are burdened by the housing costs and their low income.
+
+**Traffic** is an exposure indicator measuring the intensity of vehicle traffic within and near each census tract. In CalEnviroScreen 5.0, the traffic variable is calculated using estimated traffic volumes and road lengths within the tract and within a 150 meter buffer surrounding the tract. The measure is calculated as the sum of traffic volume weighted by the road segment length, divided by the total length of roads that exists inside and within a 150 meter boundry of the census tract [@oehha2026_calenviroScreen5]. Its units are vehicle-kilometers per hour per kilometer of roadway. A high value of traffic indicates that the census has high daily traffic and potentially high exposure to traffic related air pollution. The CalEnviroScreen report does not provide an exact mathematical definition of how traffic is calculated, so I translated how traffic calculation is described in the report into a mathematical formula to the best of my ability.
+
+Let $i = 1 \text{ to } n$ be a road segment inside or within 150 meters o the census tract, $A_i$ be the annual daily traffic on road segment $i$, $V_i = \frac{A_i}{24}$ be the estimated average hourly traffic volume, and $L_i$ be the length of road segment $i$ in km. With the above defined variables, traffic is calculated as such:
+
+$$
+\text{Traffic} = \frac{\sum_{i=1}^{n}{V_iL_i}}{\sum_{i=1}^{n}{L_i}}
+$$
+
+**California county** column in the CalEnviroScreen 5.0 dataset indicates which California county a census tract falls under. The dataset includes all 9 existing bay area counties and its 1764 census tracts. For this particular study, I am only going to be using the bay area census tracts. A breakdown of how many census tracts are in each bay area county from the CalEnviroScreen 5.0 dataset is shown in the below table:
+
+```{r}
+#| echo: false
+#| include: true
+
+county.tracts.counts <- data.frame(table(bay.tracts$California.County))
+colnames(county.tracts.counts) <- c("Bay Area County", "No. of census tracts")
+
+kable(
+    county.tracts.counts,
+    align = c("r", "c"),
+    col.names = c(
+        "Bay Area County",
+        "No. of census tracts"
+    ),
+    caption = "No. of census tracts in each Bay Area county"
+)
+```
+
+**Population density** for each census tract in this study was calculated simply by diving its total population by land area in sq. miles. I used the `GEOID` column in the CA census tract dataset is identify and merge census tract geographic information with the data from CalEnviroScreen 5.0. The land area variable in square miles, labeled as `ALAND_SQMI` in the CA dataset, is used to calculate population density for each census tract. The units for population density is people per sq. mile. It should also be noted that `ALAND_SQMI` used here excludes water area of the census tract.
+
+@fig-housing-burden-by-county plots the housing burden against traffic in each of the bay area counties. The size of each data point in the plot indicates the population density as shown in the legend.
+
+```{r}
+#| echo: false
+#| include: true
+#| label: "fig-housing-burden-by-county"
+#| fig-cap: "Traffic and Housing Burden by Bay Area County"
+#| fig-align: "center"
+#| fig-width: 13
+#| fig-height: 7
+
+library(ggplot2)
+
+bay.tracts <- bay.tracts %>%
+  mutate(
+    Population.Density.Bin = cut(
+      Population.Density,
+      breaks = c(0, 2500, 5000, 10000, 25000, 50000, Inf),
+      labels = c(
+        "0 to 2,500",
+        "2,500 to 5,000",
+        "5,000 to 10,000",
+        "10,000 to 25,000",
+        "25,000 to 50,000",
+        ">=50,000"
+      ),
+      right = FALSE,
+      include.lowest = TRUE
+    )
+  )
+
+ggplot(
+  bay.tracts,
+  aes(
+    x = Traffic,
+    y = Housing.Burden,
+    size = Population.Density.Bin,
+    colour = California.County
+  )
+) +
+  geom_point(alpha = 0.4) +
+  scale_size_manual(
+    values = c(0.5, 1, 2, 3, 4, 5),
+    name = "Population density"
+  ) +
+  facet_wrap(~ California.County) +
+  guides(colour = "none") +
+  labs(
+    x = "Traffic (vehicle-km/hour/km)",
+    y = "Housing burden"
+  ) + 
+  theme(
+    axis.title = element_text(size = 14),
+    axis.text = element_text(size = 12),
+    strip.text = element_text(size = 14),
+    legend.title = element_text(size = 13),
+    legend.text = element_text(size = 11)
+  )
+```
+
+
+## Missingness
+All predictors in this dataset contain real values for each census tract except for housing burden which has 7 rows `NA` values. 3 of these rows are `NA` because the total population for that census tract is 0. This explains the `NA` value for housing burden for these census tracts because no one lives there. Lastly, the 4 renaming census tracts are locations of medical facilities, prisons, or rehabilitation centers. It makes sense why housing burden for these census tracts would be 0, because what people pay at these facilities is not necessarily housing costs. I have dropped these census tracts from the data used to fit the model because they are not meaningful. 
+
+# Methods {#sec-method}
+
+To answer the research question of whether there is a difference in association between housing burden and traffic across the SF bay area counties while controlling for census tract population density, I fit two models. First one is a reduced model and the second is a full model.
+
+The reduced model has housing burden as the response variable with traffic, bay area county, and population density as the predictor variables.
+
+Assume this variable notation:
+-   $H_i$ represents housing burden
+
+-   $T_i$ represents traffic
+
+-   $P_i$ represents population density
+
+Let the below be indicators for census tracts being in a particular bay area county:
+
+-   $C_i$ for Contra Costa
+
+-   $M_i$ for Marin
+
+-   $N_i$ for Napa
+
+-   $\text{SF}_i$ for San Francisco
+
+-   $\text{SM}_i$ for San Mateo
+
+-   $\text{SC}_i$ for Santa Clara
+
+-   $\text{SL}_i$ for Solano
+
+-   $\text{SN}$ for Sonoma
+
+
+Using this notation, the reduced model, denoted $R_{i}$, can be written out as follows for all observations $i = 1 \text{ to } n$:
+
+$$
+\begin{aligned}
+R_i ={}& \beta_0
++ \beta_1 \cdot T_i
++ \beta_2 \cdot C_i
++ \beta_3 \cdot M_i
++ \beta_4 \cdot N_i \\
+&+ \beta_5 \cdot \text{SF}_i
++ \beta_6 \cdot \text{SM}_i
++ \beta_7 \cdot \text{SC}_i \\
+&+ \beta_8 \cdot \text{SL}_i
++ \beta_9 \cdot \text{SN}_i
++ \beta_{10} \cdot P_i
++ \varepsilon_i
+\end{aligned}
+$$
+
+The full model has housing burden as the response variable with predictors traffic, bay area county, population density and an interaction term between bay area counties and traffic. The second model, denoted $F_{i}$, can be written out as such:
+
+$$
+\begin{aligned}
+F_{i} ={}& \beta_0
++ \beta_1T_i + \beta_2C_i + \beta_3M_i + \beta_4N_i
++ \beta_5\text{SF}_i + \beta_6\text{SM}_i \\
+&+ \beta_7\text{SC}_i + \beta_8\text{SL}_i
++ \beta_9\text{SN}_i + \beta_{10}P_i \\
+&+ \beta_{11}(T_iC_i) + \beta_{12}(T_iM_i)
++ \beta_{13}(T_iN_i) + \beta_{14}(T_i\text{SF}_i) \\
+&+ \beta_{15}(T_i\text{SM}_i)
++ \beta_{16}(T_i\text{SC}_i)
++ \beta_{17}(T_i\text{SL}_i)
++ \beta_{18}(T_i\text{SN}_i)
++ \varepsilon_i
+\end{aligned}
+$$
+
+
+After fitting these two models, I will conduct a F-test with extra sums of squares with the base model that has no interaction effects and the alternative model having interaction effect coefficients for bay area counties. This will help me answer my research question because it will help me determine whether there are differences in association between housing burden and traffic county wise by checking if adding an interaction effect for bay area counties makes a difference or not, while controlling for population density.
+
+
+
+## Linear model and extra sum of squares F-test assumptions
+
+The linear regression model and extra sum of squares F-test assume the following conditions [@kutner2005applied]:
+
+1.  The predictors and response variables accurately represent the quantities of interest and answer the research question
+
+2.  The dataset is representative of the population of interest
+
+3.  The mean function is correct 
+
+4.  All errors $\varepsilon_i$ are independent
+
+5.  Errors are normally distributed and have finite variance
+
+The assumptions necessary for a extra sum of squares F-test are having normal errors (or sufficiently large sample sizes) and the true regression function being linear in the predictors. These are already part of the linear regression model assumptions, so I only need to test all of them once. 
+
+
+## Testing assumptions
+
+1.  The predictor variables used are traffic, bay area county, population density and the reponse variable is housing burden. All of these accurately represent the quantities of interest. 
+
+2.  The dataset's observational units are census tracts that cover all of the bay area counties and its population at the time they were compiled. Hence, the data is representative of the population.
+
+3.  The 9 scatter plots comparing housing burden and traffic across all bay area counties does not indicate that the association is non-linear. Therefore, there is no reason to conclude that the fitting a linear model for this case would be incorrect.
+
+4.  Knowing the information about one census tract could tell us information about surrounding census tract values if they are in the same county or region. Hence, the errors may not be independent since tracts from the same region in could have similar values for traffic, housing burden, etc. However, for the extra sum of squares F-test all we need is a sufficiently large sample size. I will assume that 1746 census tracts is sufficiently large in this case. 
+
+5. Since this study involves a reduced and full model, I will test for normally distributed and finite variance in errors in both models. Residual plot of the reduced model in @fig-reduced-res-qq clearly shows that independence is violated because tracts are clustered all together in a cloud. This also shows unequal variance of errors. The QQ-plot of the reduced model in @fig-reduced-res-qq shows that the errors are distributed approximately normal with some deviation due to outliers. The residual and QQ plots of the full model show the same properties. 
+
+
+
+```{r}
+#| echo: false
+#| include: true
+#| layout-ncol: 2
+#| fig-cap: "Residual and QQ plot of reduced model"
+#| label: fig-reduced-res-qq
+#| fig-subcap: 
+#|   - "Residual plot"
+#|   - "QQ-plot of the residuals"
+
+reduced.model <- lm(Housing.Burden ~ Traffic + California.County + Population.Density, data = bay.tracts)
+
+# Plot 1
+plot(
+  reduced.model$fitted.values,
+  reduced.model$residuals,
+  main = "Fitted Values vs. Residuals",
+  xlab = "Fitted Value",
+  ylab = "Residual",
+  cex.main=0.8
+)
+abline(h = 0, col = "red")
+
+# Plot 2
+res <- residuals(reduced.model)
+
+qqnorm(
+  res,
+  main = "Normal Q-Q Plot of Residuals",
+  ylab = "Sample Quantiles",
+  ylim = range(res, na.rm = TRUE),
+  cex.main=0.8
+)
+qqline(res, col = "red", lwd = 2)
+
+
+```
+
+
+```{r}
+#| echo: false
+#| include: true
+#| layout-ncol: 2
+#| fig-cap: "Residual plot and QQ plot of full model"
+#| label: fig-full-res-qq
+#| fig-subcap: 
+#|   - "Residual plot"
+#|   - "QQ-plot of the residuals"
+
+full.model <- lm(Housing.Burden ~ Traffic * California.County + Population.Density, data = bay.tracts)
+
+# Plot 1
+plot(
+  full.model$fitted.values,
+  full.model$residuals,
+  main = "Fitted Values vs. Residuals",
+  xlab = "Fitted Value",
+  ylab = "Residual",
+  cex.main=0.8
+)
+abline(h = 0, col = "red")
+
+# Plot 2
+res <- residuals(full.model)
+
+qqnorm(
+  res,
+  main = "Normal Q-Q Plot of Residuals",
+  ylab = "Sample Quantiles",
+  ylim = range(res, na.rm = TRUE),
+  cex.main=0.8
+)
+qqline(res, col = "red", lwd = 2)
+
+
+```
+
+
+
+# Results {#sec-results}
+
+I used the $\verb|lm()|$ function in R to fit the reduce and full models [@r_core_team]. The formula I used for the reduced model is $\verb|housing.burden|$  `~` $\verb|traffic + bay.area.county + population.density|$. The full model formula is $\verb|housing.burden|$  `~` $\verb|traffic * bay.area.county + population.density|$. The reference level for both the models is the Alameda county, which is automatically chosen by R.
+
+## Reduced model parameter interpretation
+
+The coefficients of the reduced model is shown in @tbl-reduced-coeff. The asterisk in the `Signif. code` column indicates that this coefficient is statistically significant with significance level $0.05$. The estimated intercept is $13.7129$. This means that the predicted housing burden for an Alameda census tract is approximately 13.71 when traffic and population density are both zero. The Traffic coefficient is $0.0007$. Thie means that each unit increase in traffic is associated with an estimated $0.0007$ percent increase in housing burden, while holding county and population density constant. Moreover, here's an example of how to interpret one of the county coefficients: the San Francisco county coefficient is $-3.8634$, so holding traffic and population density constant, San Francisco census tracts have an estimated housing burden 3.8634 units lower than Alameda census tracts, on average.
+ 
+
+
+```{r}
+#| echo: false
+#| include: true
+#| label: "tbl-reduced-coeff"
+#| tbl-cap: "Regression coefficients of reduced model with no interaction effects"
+
+coefficient_table <- as.data.frame(summary(reduced.model)$coefficients)
+
+coefficient_table$coeff <- rownames(coefficient_table)
+rownames(coefficient_table) <- NULL
+
+coefficient_table$coeff <- coefficient_table$coeff |>
+  str_replace_all("California\\.County", "") |>
+  str_replace_all("Population.Density", "Population Density") |> 
+  str_squish()
+
+coefficient_table["Signif. code"] <- sapply(coefficient_table$`Pr(>|t|)`, 
+                                            function(x) if (x < 0.05) "*" else "")
+
+coefficient_table <- coefficient_table |>
+  select(
+    coeff,
+    Estimate,
+    `Std. Error`,
+    # `t value`,
+    # `Pr(>|t|)`,
+    `Signif. code`
+  )
+
+kable(
+  coefficient_table,
+  digits = 4,
+  align = c("l", "r", "r", "c"),
+  col.names = c(
+    "Coefficient",
+    "Estimate",
+    "Std. Error",
+    # "t value",
+    # "p-value",
+    "Signif. code"
+  )
+)
+```
+
+## Full model parameter interpretation 
+
+The coefficients of the reduced model is shown in @tbl-full-coeff. The estimated intercept $\b_0$ is $15.1763$, which can be interpreted as the average housing burden for a Alameda census tract when Traffic and Population Density are both zero. Moreover, the traffic coefficient of $-0.0013$ can be interpreted as percent decrease in housing burden for each unit increase in traffic, while holding population density constant. Since the full model includes interaction effects, the traffic coefficent is not a common slope for every county. It is instead the specific slope for Alameda county, which is the reference level. Moreover, a county coefficient can be interpreted as such: the coefficient for San Francisco is $-6.2103$, which means that when traffic equals zero, San Francisco census tracts have an estimated housing burden $6.2103$ percent lower than Alameda census tracts, while holding population density constant. This difference is also statistically significant at the 5% level. The population density coefficient has a value of $0.0002$. This means that each additional unit in population density increases housing burden by $0.0002$ percent on average, while holding traffic and county constant. 
+
+
+The last coefficients left to interpret are the interaction coefficients. The interaction coefficients measure how the traffic association with housing burden in each county differs from the reference level Alameda. For example, the `Traffic:San Francisco` interaction coefficient is $0.0036$. This means that the traffic slope in San Francisco is estimated to be $0.0036$ units higher than the traffic slope in Alameda.
+
+
+The interpretations for the models where I have population density or traffic set to 0 are merely mathematically interpretations, they may not practically make sense for a census tract. 
+
+
+```{r}
+#| echo: false
+#| include: true
+#| label: "tbl-full-coeff"
+#| tbl-cap: "Regression coefficients of full model with interaction effects"
+
+coefficient_table <- as.data.frame(summary(full.model)$coefficients)
+
+coefficient_table$coeff <- rownames(coefficient_table)
+rownames(coefficient_table) <- NULL
+
+coefficient_table$coeff <- coefficient_table$coeff |>
+  str_replace_all("California\\.County", "") |>
+  str_replace_all("Population.Density", "Population Density") |> 
+  str_squish()
+
+coefficient_table["Signif. code"] <- sapply(coefficient_table$`Pr(>|t|)`, 
+                                            function(x) if (x < 0.05) "*" else "")
+
+coefficient_table <- coefficient_table |>
+  select(
+    coeff,
+    Estimate,
+    `Std. Error`,
+    # `t value`,
+    # `Pr(>|t|)`,
+    `Signif. code`
+  )
+
+
+kable(
+  coefficient_table,
+  digits = 4,
+  align = c("l", "r", "r", "c"),
+  col.names = c(
+    "Coefficient",
+    "Estimate",
+    "Std. Error",
+    # "t value",
+    "Signif. code"
+  )
+)
+```
+
+
+
+# Extra sum of squares F-test using anova in R {#sec-f-test-anova}
+
+The extra sum of squares F-test compares a reduced model with a larger nested full model. It determines whether the additional predictors explain a statistically significant amount of variation in the response variable.
+
+In this project, the reduced model includes traffic, county indicators, and population density. The full model adds the 8 traffic to county interaction terms and the reference level is 8.
+
+The null hypothesis is that all of the 8 `Traffic:County` interaction coefficients in the full model are equal to zero and the alternative hypothesis is that at least one of these interaction coefficients is not equal to zero:
+
+$$
+H_0: \beta_{11} = 0, \beta_{12} = 0, ..., \beta_{18}=0
+$$
+
+$$
+H_a: \text{at least one Traffic:County interaction coefficient is nonzero}.
+$$
+
+The test statistic is
+
+$$
+F =
+\frac{
+\left(SSE_{\text{reduced}} - SSE_{\text{full}}\right)/k
+}{
+SSE_{\text{full}}/(n-p_{\text{full}})
+},
+$$
+
+where $k = 8$ is the number of additional interaction terms in the full model, $n = 1746$ is the sample size, and $p_{\text{full}} = 19$ is the number of parameters in the full model.
+
+I will be using a significance level of $\alpha = 0.05$ to control for the risk of a Type I error. Under the null F-distribution, $F^*$ `~` $F_{8, 1727}$, if the p-value is less than 0.05 for the calculated test statistic value, it would provide evidence that the association between traffic and housing burden differs across **at least one** bay area county, while controlling for population density. If the p-value is not less than 0.05, then there is insufficient evidence the association between traffic and housing burden differs across bay area counties, while controlling for population density.
+
+A limitation of this test is that it is an  test. A statistically significant result indicates that at least one county specific traffic association differs, but it does not identify which county or counties are responsible for the difference. In addition, the test relies on the assumptions of the linear regression model. Moreover, counties with few observations or a large variability may also have less precise coefficient estimates, which can reduce the test's ability to detect differences. This may be the case for Marin and Napa counties as they only 61 and 40 observations, respectively.
+
+
+```{r}
+# extra sum of squares F test
+anova(reduced.model, full.model)
+```
+Using this code in $\verb|anova(reduced.model, full.model)|$ in R, I was able to calculate the $SSE$ of the reduced model to be $90588$ and SSE of the full model to be $89635$. With this information and the variables, $k$, $n$, $p_{\text{full}}$, the test statistic value is calculated to be $F = 2.3115$ with p-value $0.01825$. This is less than the significance level of 0.05 that I have chosen, which means that the test provides evidence that the association between traffic and housing burden differs across **at least one** bay area county, while controlling for population density.
+
+# Discussion {#sec-discussion}
+
+In this paper I examined whether the association between housing burden and traffic differs across the nine bay area counties, while controlling for population density. I fit a reduced model with a common traffic slope and a full model with traffic and county interaction effects. The extra sum of squares F-test gave me $F = 2.3115$ with a p-value of $0.01825$, which is below the significance level of $\alpha = 0.05$. There is therefore evidence that the traffic slope differs for at least one county. However, this test may not be valid since the census tracts cover a small geographic area, so naturally surrounding census tracts would be similar. This leads to a violation of independence for the linear models. 
+
+The full model shows what these differences look like. In Alameda, the reference county, the estimated traffic slope is $−0.0013$, meaning about 1.3 percentage points lower housing burden per 1,000 unit increase in traffic. The slopes are higher elsewhere. Adding the significant interaction terms gives an increment of  $0.0010$ for Contra Costa, $0.0011$ for Santa Clara, $0.0023$ for San Francisco, and $0.0040$ for Sonoma. Napa's estimated interaction is the largest $0.0117$, however, it is not significant probably because it only has 40 census tracts. In the counties with positive slopes, tracts with more traffic tend to have a higher share of burdened low income households, which is consistent with the pattern in @rowangould2013census. The Alameda result shows this pattern does not hold everywhere in the region. Since the F-test is an overall test, it cannot say which counties differ. The interaction effect t-tests show which ones might differ in association, but this might just be purely by chance since the model runs many t-tests at once. 
+
+
+# References
 
